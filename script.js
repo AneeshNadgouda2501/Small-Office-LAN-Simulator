@@ -2,13 +2,13 @@
 // Educational browser simulation. It does not send real network traffic.
 
 const devices = {
-  pc1:{name:"PC 1",ip:"192.168.1.2",online:true},
-  pc2:{name:"PC 2",ip:"192.168.1.3",online:true},
-  pc3:{name:"PC 3",ip:"192.168.1.4",online:true},
-  pc4:{name:"PC 4",ip:"192.168.1.5",online:true},
-  server:{name:"Server",ip:"192.168.1.10",online:true},
-  switch:{name:"Central Switch",online:true},
-  router:{name:"Router",ip:"192.168.1.1",online:true}
+  pc1:{name:"PC 1",ip:"192.168.1.2",mac:"AA:BB:CC:00:00:01",online:true},
+  pc2:{name:"PC 2",ip:"192.168.1.3",mac:"AA:BB:CC:00:00:02",online:true},
+  pc3:{name:"PC 3",ip:"192.168.1.4",mac:"AA:BB:CC:00:00:03",online:true},
+  pc4:{name:"PC 4",ip:"192.168.1.5",mac:"AA:BB:CC:00:00:04",online:true},
+  server:{name:"Server",ip:"192.168.1.10",mac:"AA:BB:CC:00:00:05",online:true},
+  switch:{name:"Central Switch",mac:"AA:BB:CC:00:00:06",online:true},
+  router:{name:"Router",ip:"192.168.1.1",mac:"AA:BB:CC:00:00:07",online:true}
 };
 
 let packetCount=0;
@@ -22,6 +22,15 @@ const result=document.getElementById("result");
 const packetLayer=document.getElementById("packets");
 const sendBtn=document.getElementById("sendBtn");
 const pingBtn=document.getElementById("pingBtn");
+const messageInput=document.getElementById("message");
+const speedInput=document.getElementById("xraySpeed");
+const stepModeInput=document.getElementById("xrayStepMode");
+const nextStepBtn=document.getElementById("xrayNextBtn");
+const xraySender=document.getElementById("xraySender");
+const xrayReceiver=document.getElementById("xrayReceiver");
+const xrayWire=document.getElementById("xrayWire");
+const xrayDetail=document.getElementById("xrayDetail");
+const xrayAlert=document.getElementById("xrayAlert");
 
 const hostIds=["pc1","pc2","pc3","pc4","server"];
 
@@ -157,7 +166,7 @@ function toggleDevice(id){
     (devices[id].online?"online.":"offline.");
 }
 
-function animatePacket(linkId,reverse=false){
+function animatePacket(linkId,reverse=false,duration=650){
   return new Promise(resolve=>{
     const path=document.getElementById(linkId);
 
@@ -178,7 +187,6 @@ function animatePacket(linkId,reverse=false){
 
     packetLayer.append(circle);
 
-    const duration=650;
     const start=performance.now();
 
     function move(now){
@@ -206,38 +214,77 @@ function animatePacket(linkId,reverse=false){
   });
 }
 
-function validateConnection(from,to){
+// Returns null when the path is healthy. Otherwise returns the user message,
+// plus the OSI layer and side where the X-Ray trace has to stop.
+function diagnoseConnection(from,to){
   if(from===to){
-    return "Source and destination must be different.";
+    return {
+      message:"Source and destination must be different.",
+      layer:3,
+      side:"sender",
+      reason:"Source and destination are the same host, so the IP header has no other network destination to send to."
+    };
   }
 
   if(!devices[from].online){
-    return devices[from].name+" is offline.";
+    return {
+      message:devices[from].name+" is offline.",
+      layer:1,
+      side:"sender",
+      reason:devices[from].name+" is offline, so its network card cannot put a signal on the cable."
+    };
   }
 
   if(!devices[to].online){
-    return devices[to].name+" is offline.";
+    // With the switch also down, the signal never gets past the sender's cable.
+    const reachesSwitch=devices.switch.online;
+
+    return {
+      message:devices[to].name+" is offline.",
+      layer:1,
+      side:reachesSwitch?"receiver":"sender",
+      reason:reachesSwitch
+        ?"The link between the switch and "+devices[to].name+" is dead because "+devices[to].name+" is offline. The switch cannot deliver the bits."
+        :"The central switch and "+devices[to].name+" are both offline. The bits cannot leave "+devices[from].name+"."
+    };
   }
 
   if(!devices.switch.online){
-    return "Transmission failed. Central switch is offline.";
+    return {
+      message:"Transmission failed. Central switch is offline.",
+      layer:1,
+      side:"sender",
+      reason:"The central switch is offline, so the cable from "+devices[from].name+" has no live link. The bits cannot leave the sender."
+    };
   }
 
-  const diagnostics=checkIpConfiguration();
+  const ipFailure=checkIpConfiguration().find(item=>item.level==="fail");
 
-  if(diagnostics.some(item=>item.level==="fail")){
-    return "IP configuration error. Run diagnostics and correct the IP settings.";
+  if(ipFailure){
+    return {
+      message:"IP configuration error. Run diagnostics and correct the IP settings.",
+      layer:3,
+      side:"sender",
+      reason:"The IP header cannot be built correctly. "+ipFailure.text
+    };
   }
 
   return null;
 }
 
-async function transmitPacket(from,to){
-  const first=await animatePacket("link-"+from,true);
+function validateConnection(from,to){
+  const failure=diagnoseConnection(from,to);
+  return failure?failure.message:null;
+}
+
+async function transmitPacket(from,to,duration,onSwitch){
+  const first=await animatePacket("link-"+from,true,duration);
 
   if(!first)return false;
 
-  return await animatePacket("link-"+to,false);
+  if(onSwitch)onSwitch();
+
+  return await animatePacket("link-"+to,false,duration);
 }
 
 function setBusy(value){
@@ -253,6 +300,13 @@ function setBusy(value){
   pingBtn.textContent=value
     ?"PLEASE WAIT..."
     :"PING TEST";
+
+  messageInput.disabled=value;
+  speedInput.disabled=value;
+  stepModeInput.disabled=value;
+
+  // NEXT STEP is only enabled while a step-mode trace is waiting for it.
+  nextStepBtn.disabled=true;
 
   createDeviceControls();
 }
@@ -273,7 +327,8 @@ async function sendPacket(){
 
   const from=source.value;
   const to=destination.value;
-  const error=validateConnection(from,to);
+  const failure=diagnoseConnection(from,to);
+  const error=failure?failure.message:null;
 
   packetCount++;
 
@@ -290,58 +345,86 @@ async function sendPacket(){
     log("PACKET FAILED: "+error,"error");
 
     updateDashboard();
+
+    setBusy(true);
+
+    try{
+      await traceFailure(startXray(buildFrame(from,to)),failure);
+    }
+    finally{
+      setBusy(false);
+    }
+
     return;
   }
 
   setBusy(true);
 
-  result.className="result";
-  result.textContent="Packet created at "+devices[from].name;
+  try{
+    const run=startXray(buildFrame(from,to));
 
-  log(
-    "Packet created: "+devices[from].ip+
-    " -> "+devices[to].ip
-  );
-
-  document.getElementById("node-"+from).classList.add("active");
-
-  await new Promise(r=>setTimeout(r,250));
-
-  document.getElementById("node-"+from).classList.remove("active");
-
-  result.textContent="Packet travelling through central switch...";
-
-  const delivered=await transmitPacket(from,to);
-
-  if(delivered){
-    successfulPackets++;
-
-    result.textContent="SUCCESS: Packet delivered to "+devices[to].name;
-
-    updatePacketDetails(from,to,"Data packet","Delivered");
-
-    document.getElementById("node-"+to).classList.add("active");
+    result.className="result";
+    result.textContent="Packet created at "+devices[from].name;
 
     log(
-      "SUCCESS: Packet delivered to "+devices[to].ip,
-      "success"
+      "Packet created: "+devices[from].ip+
+      " -> "+devices[to].ip
     );
 
-    setTimeout(()=>{
-      document.getElementById("node-"+to).classList.remove("active");
-    },500);
+    document.getElementById("node-"+from).classList.add("active");
+
+    await encapsulate(run);
+
+    document.getElementById("node-"+from).classList.remove("active");
+
+    result.textContent="Packet travelling through central switch...";
+
+    showOnWire(run,run.frame.fromName+" → Switch");
+
+    const delivered=await transmitPacket(
+      from,to,run.speed.travel,
+      ()=>showOnWire(run,"Switch → "+run.frame.toName)
+    );
+
+    if(delivered){
+      result.textContent="Packet arrived. "+devices[to].name+" is decapsulating...";
+
+      document.getElementById("node-"+to).classList.add("active");
+
+      await decapsulate(run);
+
+      successfulPackets++;
+
+      result.textContent="SUCCESS: Packet delivered to "+devices[to].name;
+
+      updatePacketDetails(from,to,"Data packet","Delivered");
+
+      log(
+        "SUCCESS: Packet delivered to "+devices[to].ip,
+        "success"
+      );
+
+      setTimeout(()=>{
+        document.getElementById("node-"+to).classList.remove("active");
+      },500);
+    }
+    else{
+      result.className="result error";
+      result.textContent="Packet transmission failed.";
+
+      updatePacketDetails(from,to,"Data packet","Failed");
+
+      showWireMessage("Transmission interrupted.","broken");
+      showXrayFailure({layer:1,reason:"The link went down while the frame was travelling."});
+
+      log("Packet transmission interrupted.","error");
+    }
+
+    updateDashboard();
   }
-  else{
-    result.className="result error";
-    result.textContent="Packet transmission failed.";
-
-    updatePacketDetails(from,to,"Data packet","Failed");
-
-    log("Packet transmission interrupted.","error");
+  finally{
+    setBusy(false);
   }
-
-  updateDashboard();
-  setBusy(false);
 }
 
 async function pingTest(){
@@ -650,6 +733,452 @@ function setupOsi(){
   });
 }
 
+// ---- Packet Journey X-Ray ----
+
+const DEFAULT_MESSAGE="Hello from PC 1";
+
+// layer: pause between layers (ms). travel: time per cable hop (ms).
+const xraySpeeds={
+  1:{name:"Slow",layer:1400,travel:1500},
+  2:{name:"Normal",layer:700,travel:650},
+  3:{name:"Fast",layer:250,travel:350}
+};
+
+// Layers 5 and 6 add no header of their own in the TCP/IP model.
+const encapsulationOrder=[7,4,3,2,1];
+
+const xrayLayers={
+  7:{
+    name:"Application",
+    unit:"Data",
+    help:"The application creates the actual message you want to deliver.",
+    sending:f=>f.fromName+" creates the application data.",
+    receiving:f=>"TCP header removed. "+f.toName+" now has the original message."
+  },
+  4:{
+    name:"Transport",
+    unit:"TCP header",
+    help:"TCP uses port numbers to reach the right program and sequence numbers to keep data in order.",
+    sending:()=>"A TCP header wraps the data, making a segment.",
+    receiving:f=>"IP header removed. TCP reads destination port "+f.destinationPort+" and the sequence number."
+  },
+  3:{
+    name:"Network",
+    unit:"IP header",
+    help:"IP addresses identify the sending and receiving hosts. A switch does not lower the TTL; only routers do.",
+    sending:()=>"An IP header wraps the segment, making a packet.",
+    receiving:f=>"Ethernet header and trailer removed. IP confirms the packet is for "+f.destinationIp+"."
+  },
+  2:{
+    name:"Data Link",
+    unit:"Ethernet header + FCS",
+    help:"MAC addresses deliver the frame across the local network, and the FCS lets the receiver detect damage.",
+    sending:()=>"An Ethernet header and an FCS trailer wrap the packet, making a frame.",
+    receiving:f=>"Bits rebuilt into a frame. "+f.toName+" checks the destination MAC and the FCS."
+  },
+  1:{
+    name:"Physical",
+    unit:"Bit stream",
+    help:"The frame travels along the cable as a stream of 1s and 0s carried by electrical signals.",
+    sending:()=>"The whole frame becomes a stream of bits.",
+    receiving:f=>"The bits arrive at "+f.toName+"."
+  }
+};
+
+// Starts somewhere random, then advances by the number of bytes sent.
+let nextSequence=1000+Math.floor(Math.random()*900000);
+let xrayFrame=null;
+let resumeStep=null;
+
+function crc32(bytes){
+  let crc=0xffffffff;
+
+  for(const byte of bytes){
+    crc^=byte;
+
+    for(let i=0;i<8;i++){
+      crc=(crc>>>1)^(0xedb88320&-(crc&1));
+    }
+  }
+
+  return "0x"+((crc^0xffffffff)>>>0)
+    .toString(16).toUpperCase().padStart(8,"0");
+}
+
+// Snapshot of every header value, taken once when SEND PACKET is clicked.
+function buildFrame(from,to){
+  const message=messageInput.value||DEFAULT_MESSAGE;
+  const encoder=new TextEncoder();
+
+  const frame={
+    from,
+    fromName:devices[from].name,
+    toName:devices[to].name,
+    message,
+    bytes:encoder.encode(message),
+    sourcePort:49152+Math.floor(Math.random()*16384),
+    destinationPort:80,
+    sequence:nextSequence,
+    sourceIp:devices[from].ip,
+    destinationIp:devices[to].ip,
+    ttl:64,
+    protocol:"TCP",
+    sourceMac:devices[from].mac,
+    destinationMac:devices[to].mac
+  };
+
+  frame.fcs=crc32(encoder.encode([
+    frame.destinationMac,frame.sourceMac,
+    frame.sourceIp,frame.destinationIp,frame.ttl,
+    frame.sourcePort,frame.destinationPort,frame.sequence,
+    message
+  ].join("|")));
+
+  nextSequence+=frame.bytes.length;
+
+  return frame;
+}
+
+function payloadBits(frame){
+  const bits=Array.from(
+    frame.bytes.slice(0,4),
+    b=>b.toString(2).padStart(8,"0")
+  ).join(" ");
+
+  return frame.bytes.length>4?bits+" …":bits;
+}
+
+function layerSummary(frame,layer){
+  switch(layer){
+    case 7:return frame.bytes.length+" bytes of data";
+    case 4:return "Port "+frame.sourcePort+" → "+frame.destinationPort+" | Seq "+frame.sequence;
+    case 3:return frame.sourceIp+" → "+frame.destinationIp+" | TTL "+frame.ttl+" | "+frame.protocol;
+    case 2:return frame.sourceMac+" → "+frame.destinationMac;
+    default:return "First "+Math.min(frame.bytes.length,4)*8+" payload bits";
+  }
+}
+
+function layerFields(frame,layer){
+  switch(layer){
+    case 7:return [
+      ["Data",frame.message],
+      ["Size",frame.bytes.length+" bytes"],
+      ["Encoding","UTF-8"]
+    ];
+    case 4:return [
+      ["Source port",frame.sourcePort],
+      ["Destination port",frame.destinationPort],
+      ["Sequence number",frame.sequence]
+    ];
+    case 3:return [
+      ["Source IP",frame.sourceIp],
+      ["Destination IP",frame.destinationIp],
+      ["TTL",frame.ttl],
+      ["Protocol",frame.protocol]
+    ];
+    case 2:return [
+      ["Source MAC",frame.sourceMac],
+      ["Destination MAC",frame.destinationMac],
+      ["EtherType","0x0800 (IPv4)"],
+      ["FCS trailer (CRC-32, simulated)",frame.fcs]
+    ];
+    default:return [
+      ["Bit stream (start of payload)",payloadBits(frame)],
+      ["Same bytes in hex",Array.from(
+        frame.bytes.slice(0,4),
+        b=>b.toString(16).toUpperCase().padStart(2,"0")
+      ).join(" ")],
+      ["Medium","Ethernet cable (electrical signal)"]
+    ];
+  }
+}
+
+function makeElement(tag,className,text){
+  const element=document.createElement(tag);
+
+  if(className)element.className=className;
+  if(text!==undefined)element.textContent=text;
+
+  return element;
+}
+
+function showLayerDetail(layer){
+  if(!xrayFrame)return;
+
+  const info=xrayLayers[layer];
+  const list=makeElement("dl");
+
+  layerFields(xrayFrame,layer).forEach(([label,value])=>{
+    list.append(
+      makeElement("dt","",label),
+      makeElement("dd","",String(value))
+    );
+  });
+
+  xrayDetail.className="xray-detail l"+layer;
+
+  xrayDetail.replaceChildren(
+    makeElement("h3","","Layer "+layer+" · "+info.name+" ("+info.unit+")"),
+    makeElement("p","muted",info.help),
+    list
+  );
+}
+
+function resetLayerDetail(){
+  xrayDetail.className="xray-detail";
+
+  xrayDetail.replaceChildren(
+    makeElement("p","muted","Click any layer box to inspect its header fields.")
+  );
+}
+
+function clickableLayer(element,layer){
+  element.addEventListener("click",event=>{
+    // Boxes are nested, so only the innermost clicked box should respond.
+    event.stopPropagation();
+    showLayerDetail(layer);
+  });
+}
+
+// layers is ordered outermost first, so each box wraps the ones after it.
+function buildLayerBox(frame,layers,options,index=0){
+  const layer=layers[index];
+  const info=xrayLayers[layer];
+  const box=makeElement("div","xlayer l"+layer);
+  const failed=options.failed===layer;
+
+  if(index===0&&options.fresh)box.classList.add("fresh");
+  if(failed)box.classList.add("failed");
+
+  const head=makeElement("button","xlayer-head");
+  head.type="button";
+
+  head.append(
+    makeElement("b","","L"+layer),
+    makeElement("strong","",info.name+" · "+info.unit),
+    makeElement("small","",failed
+      ?"✕ Stopped here"
+      :layerSummary(frame,layer))
+  );
+
+  box.append(head);
+
+  if(!options.noContent){
+    if(layer===7)box.append(makeElement("div","xdata",frame.message));
+    if(layer===1)box.append(makeElement("code","xbits",payloadBits(frame)));
+  }
+
+  if(index+1<layers.length){
+    box.append(buildLayerBox(frame,layers,options,index+1));
+  }
+
+  if(layer===2){
+    const trailer=makeElement("button","xtrailer","Trailer · FCS "+frame.fcs);
+    trailer.type="button";
+    box.append(trailer);
+  }
+
+  clickableLayer(box,layer);
+
+  return box;
+}
+
+function renderStack(container,frame,layers,options={}){
+  container.replaceChildren(buildLayerBox(frame,layers,options));
+}
+
+function setXrayState(text,kind=""){
+  const badge=document.getElementById("xrayState");
+
+  badge.textContent=text;
+  badge.className="xray-state "+kind;
+}
+
+function setXrayStatus(text){
+  document.getElementById("xrayStatus").textContent=text;
+}
+
+function showWireMessage(text,kind=""){
+  xrayWire.className="xray-wire "+kind;
+  xrayWire.replaceChildren(makeElement("p","xray-empty",text));
+}
+
+function showOnWire(run,leg){
+  const frame=run.frame;
+  const segments=makeElement("div","xsegments");
+
+  [[2,"ETH"],[3,"IP"],[4,"TCP"],[7,"DATA"],[2,"FCS"]].forEach(([layer,label])=>{
+    const segment=makeElement("button","xsegment l"+layer,label);
+    segment.type="button";
+    clickableLayer(segment,layer);
+    segments.append(segment);
+  });
+
+  const bits=makeElement("button","xbits l1",payloadBits(frame));
+  bits.type="button";
+  clickableLayer(bits,1);
+
+  xrayWire.className="xray-wire travelling";
+
+  xrayWire.replaceChildren(
+    makeElement("p","xleg",leg),
+    segments,
+    makeElement("div","xcable"),
+    bits
+  );
+
+  setXrayState("ON THE WIRE");
+  setXrayStatus("The frame is on the wire: "+leg+". The switch forwards it using the destination MAC.");
+}
+
+function showXrayFailure(failure){
+  setXrayState("FAILED","failed");
+  setXrayStatus("Trace stopped.");
+
+  xrayAlert.textContent=
+    "FAILED AT LAYER "+failure.layer+" ("+
+    xrayLayers[failure.layer].name+"): "+failure.reason;
+
+  xrayAlert.hidden=false;
+}
+
+function startXray(frame){
+  xrayFrame=frame;
+  xrayAlert.hidden=true;
+  resetLayerDetail();
+
+  document.getElementById("xraySenderTitle").textContent=
+    frame.fromName+" · Encapsulation";
+
+  document.getElementById("xrayReceiverTitle").textContent=
+    frame.toName+" · Decapsulation";
+
+  xraySender.className="xray-stack";
+  xraySender.replaceChildren();
+  xrayReceiver.replaceChildren(makeElement("p","xray-empty","Nothing received yet."));
+  showWireMessage("No frame in transit.");
+
+  const reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  document.getElementById("xrayPanel").scrollIntoView({
+    behavior:reducedMotion?"auto":"smooth",
+    block:"nearest"
+  });
+
+  return {
+    frame,
+    speed:xraySpeeds[speedInput.value],
+    stepMode:stepModeInput.checked
+  };
+}
+
+// Waits for the speed delay, or for NEXT STEP when step mode is on.
+function waitForStep(run){
+  if(!run.stepMode){
+    return new Promise(r=>setTimeout(r,run.speed.layer));
+  }
+
+  nextStepBtn.disabled=false;
+
+  // Disabled buttons drop focus; give it back so Enter keeps stepping.
+  if(document.activeElement===document.body||document.activeElement?.disabled){
+    nextStepBtn.focus({preventScroll:true});
+  }
+
+  return new Promise(r=>{
+    resumeStep=r;
+  });
+}
+
+function advanceStep(){
+  if(!resumeStep)return;
+
+  const resume=resumeStep;
+  resumeStep=null;
+  nextStepBtn.disabled=true;
+  resume();
+}
+
+// Builds the sender stack from L7 down. Stops early at a sender-side failure.
+async function encapsulate(run,failure){
+  const layers=[];
+
+  setXrayState("ENCAPSULATING");
+
+  for(const layer of encapsulationOrder){
+    layers.unshift(layer);
+
+    const failed=failure?.side==="sender"&&failure.layer===layer;
+
+    renderStack(xraySender,run.frame,layers,{
+      fresh:true,
+      failed:failed?layer:null
+    });
+
+    setXrayStatus("Sender L"+layer+": "+xrayLayers[layer].sending(run.frame));
+
+    if(failed){
+      showXrayFailure(failure);
+      return;
+    }
+
+    await waitForStep(run);
+  }
+}
+
+// Peels the receiver stack from L1 up until only the message is left.
+async function decapsulate(run){
+  const layers=[...encapsulationOrder].reverse();
+
+  xraySender.classList.add("sent");
+  showWireMessage("Frame arrived at "+run.frame.toName+".");
+  setXrayState("DECAPSULATING");
+
+  while(layers.length){
+    const layer=layers[0];
+
+    renderStack(xrayReceiver,run.frame,layers);
+    setXrayStatus("Receiver L"+layer+": "+xrayLayers[layer].receiving(run.frame));
+
+    if(layers.length===1)break;
+
+    await waitForStep(run);
+
+    xrayReceiver.firstElementChild.classList.add("peeling");
+    await new Promise(r=>setTimeout(r,250));
+    layers.shift();
+  }
+
+  setXrayState("DELIVERED","delivered");
+}
+
+async function traceFailure(run,failure){
+  await encapsulate(run,failure);
+
+  if(failure.side==="sender"){
+    showWireMessage("Nothing was put on the wire.","broken");
+    return;
+  }
+
+  // The destination link is dead: the frame gets as far as the switch.
+  const leg=run.frame.fromName+" → Switch";
+
+  showOnWire(run,leg);
+
+  await animatePacket(
+    "link-"+run.frame.from,true,run.speed.travel
+  );
+
+  showWireMessage("✕ Link Switch → "+run.frame.toName+" is down.","broken");
+
+  renderStack(xrayReceiver,run.frame,[failure.layer],{
+    failed:failure.layer,
+    noContent:true
+  });
+
+  showXrayFailure(failure);
+}
+
 function exportLogs(){
   if(!activity.length){
     result.textContent="There are no activity logs to export.";
@@ -711,6 +1240,12 @@ document.getElementById("exportLogsBtn").addEventListener(
 
 sendBtn.addEventListener("click",sendPacket);
 pingBtn.addEventListener("click",pingTest);
+nextStepBtn.addEventListener("click",advanceStep);
+
+speedInput.addEventListener("input",()=>{
+  document.getElementById("xraySpeedLabel").textContent=
+    xraySpeeds[speedInput.value].name;
+});
 
 renderIpFields();
 createDeviceControls();

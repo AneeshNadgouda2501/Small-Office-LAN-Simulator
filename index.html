@@ -57,6 +57,38 @@
     <div class="legend"><span><i class="legend-dot green"></i> Online</span><span><i class="legend-dot red"></i> Offline</span><span><i class="legend-dot cyan"></i> Packet transmission</span></div>
   </section>
 
+  <section class="panel xray-panel" id="xrayPanel">
+    <div class="section-heading">
+      <div><p class="eyebrow">ENCAPSULATION VIEWER</p><h2>Packet Journey X-Ray</h2></div>
+      <span class="xray-state" id="xrayState">IDLE</span>
+    </div>
+    <div class="xray-controls">
+      <div class="xray-speed">
+        <label for="xraySpeed">Speed: <strong id="xraySpeedLabel">Normal</strong></label>
+        <input type="range" id="xraySpeed" min="1" max="3" step="1" value="2">
+      </div>
+      <label class="xray-check"><input type="checkbox" id="xrayStepMode"> Step mode</label>
+      <button type="button" id="xrayNextBtn" class="secondary" disabled>NEXT STEP</button>
+    </div>
+    <div class="xray-status" id="xrayStatus" role="status">Press SEND PACKET to trace a message through the network layers.</div>
+    <div class="xray-alert" id="xrayAlert" role="alert" hidden></div>
+    <div class="xray-journey">
+      <div class="xray-side">
+        <h3 id="xraySenderTitle">Sender · Encapsulation</h3>
+        <div class="xray-stack" id="xraySender"><p class="xray-empty">No data yet.</p></div>
+      </div>
+      <div class="xray-side">
+        <h3>On the Wire</h3>
+        <div class="xray-wire" id="xrayWire"><p class="xray-empty">No frame in transit.</p></div>
+      </div>
+      <div class="xray-side">
+        <h3 id="xrayReceiverTitle">Receiver · Decapsulation</h3>
+        <div class="xray-stack" id="xrayReceiver"><p class="xray-empty">Nothing received yet.</p></div>
+      </div>
+    </div>
+    <div class="xray-detail" id="xrayDetail"><p class="muted">Click any layer box to inspect its header fields.</p></div>
+  </section>
+
   <section class="two-column">
     <div class="panel control-panel">
       <p class="eyebrow">COMMUNICATION</p><h2>Packet Transmission</h2>
@@ -64,6 +96,8 @@
       <select id="source"><option value="pc1">PC 1</option><option value="pc2">PC 2</option><option value="pc3">PC 3</option><option value="pc4">PC 4</option><option value="server">Server</option></select>
       <label for="destination">Destination Device</label>
       <select id="destination"><option value="pc2">PC 2</option><option value="pc1">PC 1</option><option value="pc3">PC 3</option><option value="pc4">PC 4</option><option value="server">Server</option></select>
+      <label for="message">Message</label>
+      <input type="text" id="message" value="Hello from PC 1" maxlength="200" autocomplete="off">
       <div class="button-group"><button id="sendBtn">SEND PACKET</button><button id="pingBtn" class="secondary">PING TEST</button></div>
       <div id="result" class="result" role="status">Ready for network communication.</div>
       <div class="packet-card">
